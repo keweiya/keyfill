@@ -66,6 +66,10 @@ public final class AutofillModule extends XposedModule {
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
+        if (InlineChipStack.handles(param.getPackageName())) {
+            InlineChipStack.install(this, param.getClassLoader());
+            return;
+        }
         if (param.isFirstPackage()) {
             HyperPasskeyHooks.installPackage(this, param.getPackageName(), param.getClassLoader());
         }

@@ -1,4 +1,5 @@
 system
+android.ext.services
 com.tencent.wetype
 com.xiaomi.type
 com.sohu.inputmethod.sogou

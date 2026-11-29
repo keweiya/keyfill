@@ -171,6 +171,12 @@ final class KeyboardInlineUi {
             }
             if (candidate != null && candidate.getWidth() > 0 && candidate.getHeight() > 0 && candidate.isShown()
                     && candidate.isAttachedToWindow()) {
+                View logo = target == KeyboardTarget.WETYPE
+                        ? keyboardView(candidate, "getLogoContainerRl") : null;
+                if (logo != null && (logo.getWidth() == 0 || logo.getHeight() == 0) && attempts > 14) {
+                    main.postDelayed(() -> tryRender(version, attempts - 1), 12);
+                    return;
+                }
                 render(candidate);
                 return;
             }
@@ -203,6 +209,13 @@ final class KeyboardInlineUi {
             Rect bounds = new Rect(0, 0, logo.getWidth(), logo.getHeight());
             candidate.offsetDescendantRectToMyCoords(logo, bounds);
             logoInset = Math.max(0, bounds.right - candidate.getPaddingLeft());
+        }
+        // The WeChat IME keeps its built-in clipboard / expand buttons in this container.
+        // It must stay visible, so the suggestion strip simply ends before it.
+        View rightTools = weType ? keyboardView(candidate, "getRightContainerLl") : null;
+        int rightInset = 0;
+        if (rightTools != null && rightTools.isShown() && rightTools.getWidth() > 0) {
+            rightInset = Math.min(rightTools.getWidth(), Math.max(0, candidate.getWidth() - logoInset) / 2);
         }
         int leftPadding = logoInset > 0 ? 0 : dp(BAR_PADDING_DP);
         int rightPadding = dp(BAR_PADDING_DP);
@@ -250,8 +263,14 @@ final class KeyboardInlineUi {
         Drawable.ConstantState toolbarBackground = weType ? toolbarBackground(candidate) : null;
         int cardHeight = weType ? Math.min(dp(CARD_HEIGHT_DP), Math.max(dp(28), availableHeight - dp(6)))
                 : xiaoAi.toolSize;
-        int availableWidth = candidate.getWidth() - logoInset - candidate.getPaddingLeft()
+        int availableWidth = candidate.getWidth() - logoInset - rightInset - candidate.getPaddingLeft()
                 - candidate.getPaddingRight() - leftPadding - rightPadding;
+        if (weType) {
+            AutofillModule.log("weType layout: candidate=" + candidate.getWidth() + "x" + candidate.getHeight()
+                    + " logoInset=" + logoInset + " rightInset=" + rightInset
+                    + " leftPadding=" + leftPadding + " available=" + availableWidth
+                    + " suggestions=" + suggestions.size());
+        }
         if (hasPinned) {
             availableWidth -= cardHeight + dp(PINNED_GAP_DP);
         }
@@ -295,6 +314,7 @@ final class KeyboardInlineUi {
                             slot.addView(card, new FrameLayout.LayoutParams(size.width, size.height,
                                     Gravity.CENTER));
                             slot.setVisibility(View.VISIBLE);
+                            scroller.scrollTo(0, 0);
                             if (strip == null) {
                                 strip = attachStrip(candidate, bar, rowLayout, overlayInset);
                                 AutofillModule.log("Inline card attached in " + target.packageName);
@@ -516,7 +536,6 @@ final class KeyboardInlineUi {
             super(candidate.getContext());
             this.candidate = candidate;
             logo = keyboardView(candidate, "getLogoIv");
-            addNativeOverlay(candidate, "getRightContainerLl");
             addNativeOverlay(candidate, "getShapeIv");
             addNativeOverlay(candidate, "getCloseCandidateIv");
             addNativeOverlay(candidate, "getPackUpIv");
@@ -612,6 +631,10 @@ final class KeyboardInlineUi {
             setHorizontalScrollBarEnabled(false);
             setOverScrollMode(View.OVER_SCROLL_NEVER);
             setFillViewport(true);
+            // Inline content views ask for focus while being attached; that would make the
+            // scroll view jump to the last card and clip the first one.
+            setFocusable(false);
+            setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
             addView(cards, new LayoutParams(WRAP_CONTENT, MATCH_PARENT));
         }
 
