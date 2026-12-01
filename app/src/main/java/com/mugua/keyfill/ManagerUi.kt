@@ -965,7 +965,7 @@ private fun SupportedKeyboardsSection(
             }
             if (collapsibleList.isNotEmpty()) {
                 val previewNames = remember(collapsibleList) {
-                    collapsibleList.joinToString("、") { it.app.label.removeSuffix("输入法") }
+                    collapsibleList.joinToString("、") { it.app.label.replace("输入法", "") }
                 }
                 ExpandableToggleRow(
                     title = stringResource(R.string.ime_more_title),

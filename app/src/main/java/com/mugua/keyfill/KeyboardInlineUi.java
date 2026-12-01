@@ -90,8 +90,8 @@ final class KeyboardInlineUi {
     private InlineSuggestionUi.Style suggestionStyle(boolean dark) {
         int titleColor = dark ? 0xfff5f5f5 : 0xff222222;
         int subtitleColor = dark ? 0xffc4c4c4 : 0xff595959;
-        int iconPadding = dp(target == KeyboardTarget.XIAO_AI ? 5 : 4);
-        int iconMax = dp(target == KeyboardTarget.XIAO_AI ? 21 : 18);
+        int iconPadding = dp(target.family == KeyboardTarget.Family.XIAO_AI ? 5 : 4);
+        int iconMax = dp(target.family == KeyboardTarget.Family.XIAO_AI ? 21 : 18);
         return InlineSuggestionUi.newStyleBuilder()
                 .setChipStyle(new ViewStyle.Builder()
                         .setBackgroundColor(Color.TRANSPARENT)
@@ -166,8 +166,10 @@ final class KeyboardInlineUi {
         if (window != null && window.getWindow() != null) {
             View decor = window.getWindow().getDecorView();
             ViewGroup candidate = findCandidate(decor);
-            if (candidate == null && target == KeyboardTarget.XIAO_AI) {
+            if (candidate == null && target.family == KeyboardTarget.Family.XIAO_AI) {
                 candidate = findXiaoAiRootView();
+            } else if (candidate == null && target.family == KeyboardTarget.Family.BAIDU) {
+                candidate = findBaiduCandFrameAgent();
             }
             if (candidate != null && candidate.getWidth() > 0 && candidate.getHeight() > 0 && candidate.isShown()
                     && candidate.isAttachedToWindow()) {
@@ -188,11 +190,11 @@ final class KeyboardInlineUi {
         int version = responseVersion;
         Context context = candidate.getContext();
         boolean dark = isDarkTheme();
-        if (target != KeyboardTarget.WETYPE && target != KeyboardTarget.XIAO_AI) {
+        if (target.family != KeyboardTarget.Family.WETYPE && target.family != KeyboardTarget.Family.XIAO_AI) {
             renderImeToolbar(candidate, suggestions, version, dark);
             return;
         }
-        boolean weType = target == KeyboardTarget.WETYPE;
+        boolean weType = target.family == KeyboardTarget.Family.WETYPE;
         XiaoAiToolbar xiaoAi = weType ? null : XiaoAiToolbar.bind(service, candidate);
         if (!weType && xiaoAi == null) {
             return;
@@ -315,7 +317,7 @@ final class KeyboardInlineUi {
     }
 
     private int barColor(ViewGroup candidate, boolean dark) {
-        if (target == KeyboardTarget.WETYPE) {
+        if (target.family == KeyboardTarget.Family.WETYPE) {
             if (candidate.getBackground() instanceof ColorDrawable background && background.getAlpha() == 255) {
                 return background.getColor();
             }
@@ -326,7 +328,7 @@ final class KeyboardInlineUi {
 
     private void renderImeToolbar(ViewGroup candidate, List<InlineSuggestion> suggestions,
             int version, boolean dark) {
-        ImeToolbar toolbar = switch (target) {
+        ImeToolbar toolbar = switch (target.family) {
             case SOGOU -> SogouToolbar.bind(candidate, dark);
             case BAIDU -> BaiduToolbar.bind(service, candidate, dark);
             case IFLYTEK -> IflytekToolbar.bind(service, candidate, dark);
@@ -433,6 +435,15 @@ final class KeyboardInlineUi {
         return null;
     }
 
+    private ViewGroup findBaiduCandFrameAgent() {
+        try {
+            Method getter = service.getClass().getMethod("getCandFrameAgent");
+            return getter.invoke(service) instanceof ViewGroup group ? group : null;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     private static View keyboardView(ViewGroup candidate, String getterName) {
         try {
             Method getter = candidate.getClass().getDeclaredMethod(getterName);
@@ -485,7 +496,7 @@ final class KeyboardInlineUi {
     }
 
     private boolean isDarkTheme() {
-        return switch (target) {
+        return switch (target.family) {
             case SOGOU -> SogouToolbar.isDark(service);
             case BAIDU -> BaiduToolbar.isDark(service);
             case IFLYTEK -> IflytekToolbar.isDark(service);

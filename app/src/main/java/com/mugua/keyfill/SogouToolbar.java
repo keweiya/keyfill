@@ -30,6 +30,7 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     private static final int LOGO_FUNC_ID = 6;
 
     private final ViewGroup candidate;
+    private final boolean xiaomiOem;
     private final View rootCanvasView;
     private final Method rowHeightMethod;
     private final Field pField;
@@ -55,6 +56,8 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     private final Class<?> mainKeyboardIface;
     private final Method mainDelInstance;
     private final Method mainDelViewType;
+    private final Method oemDelFloatShowing;
+    private final Method oemDelCandShown;
     private final Method funcMgrInstance;
     private final Method funcMgrCollapsed;
     private final Method floatHelperGet;
@@ -65,6 +68,8 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     private Method isPageLayoutMethod;
     private Method getSlotViewMethod;
     private Field slotsField;
+    private Method oemGetKeyboardViewMethod;
+    private Field oemChildrenArrayField;
     private boolean dark;
     private boolean clippedByUs;
     private boolean alphaHiddenByUs;
@@ -107,6 +112,22 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                 }
             }
         } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Fall through to OEM theme provider or system configuration.
+        }
+        try {
+            Class<?> provider = Class.forName("com.sogou.theme.service.ThemeColorsProvider", false, loader);
+            Object colors = provider.getMethod("a").invoke(null);
+            if (colors != null) {
+                int bgColor = (int) colors.getClass().getMethod("getBackColor").invoke(colors);
+                if (Color.alpha(bgColor) > 0) {
+                    return Color.luminance(bgColor | 0xff000000) < 0.45f;
+                }
+                int fgColor = (int) colors.getClass().getMethod("getNeutralColor").invoke(colors);
+                if (Color.alpha(fgColor) > 0) {
+                    return Color.luminance(fgColor | 0xff000000) > 0.55f;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
             // Fall back to system configuration when theme engine is not yet initialized.
         }
         return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
@@ -119,69 +140,120 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
         this.dark = initialDark;
         Class<?> containerClass = candidate.getClass();
         ClassLoader loader = containerClass.getClassLoader();
-
-        rowHeightMethod = containerClass.getMethod("j0");
-        Field h0Field = findField(containerClass, "H0");
-        rootCanvasView = h0Field.get(candidate) instanceof View v ? v : null;
-        pField = findField(containerClass, "p");
-        c0Field = findOptionalField(containerClass, "c0");
-        d0Field = findField(containerClass, "d0");
-        mField = findField(containerClass, "m");
-        aField = findField(containerClass, "A");
-        nonIdleCompFields = new Field[]{
-                findField(containerClass, "c"),
-                findField(containerClass, "t"),
-                findField(containerClass, "u"),
-                findField(containerClass, "v"),
-                findField(containerClass, "s"),
-                findField(containerClass, "e")
-        };
-        xFloatField = findField(containerClass, "x");
-        yViewField = findField(containerClass, "y");
-        zViewField = findField(containerClass, "z");
-
-        Class<?> compClass = Class.forName("com.sogou.imskit.core.ui.virtualwidget.component.Component", false, loader);
-        compVisibleMethod = compClass.getMethod("I1");
-        compLeftMethod = compClass.getMethod("g1");
-        compTopMethod = compClass.getMethod("v1");
-        compHeightMethod = compClass.getMethod("l1");
-        compScrollXField = findField(compClass, "o");
+        boolean oem = findOptionalField(containerClass, "mIMEFunctionCandidateScrollView") != null;
+        this.xiaomiOem = oem;
 
         Class<?> funcViewClass = Class.forName("com.sohu.inputmethod.sogou.NewIMEFunctionCandidateView", false, loader);
-        findFuncIndexMethod = funcViewClass.getMethod("J3", int.class);
-        itemTopMethod = findOptionalMethod(funcViewClass, "W3");
-        k1Field = findField(funcViewClass, "k1");
-        f0RectField = findField(funcViewClass, "F0");
-        itemBoundsMethod = k1Field.getType().getMethod("e", int.class);
-
-        Class<?> t1 = null;
-        try {
-            t1 = Class.forName("com.sohu.inputmethod.sogou.t1", false, loader);
-        } catch (ClassNotFoundException ignored) {
-            // Portrait pinned-logo subclass is optional.
-        }
-        pinnedFuncClass = t1;
-        mainKeyboardIface = Class.forName("com.sogou.imskit.core.ui.keyboard.view.a", false, loader);
-
         Class<?> mainDel = Class.forName("com.sohu.inputmethod.sogou.MainImeServiceDel", false, loader);
         mainDelInstance = mainDel.getMethod("getInstance");
-        mainDelViewType = mainDel.getMethod("S0");
 
-        Class<?> funcMgr = Class.forName("com.sohu.inputmethod.main.manager.MainIMEFunctionManager", false, loader);
-        funcMgrInstance = funcMgr.getMethod("Q");
-        funcMgrCollapsed = funcMgr.getMethod("k");
+        if (oem) {
+            Method rowH = findOptionalMethod(containerClass, "getGeneralCandidateViewContainerHeight");
+            rowHeightMethod = rowH != null ? rowH : findOptionalMethod(containerClass, "getRealHeight");
+            Field rootField = findField(containerClass, "mImeInputCandidateRootView");
+            rootCanvasView = rootField.get(candidate) instanceof View v ? v : null;
+            pField = findField(containerClass, "mIMEFunctionCandidateScrollView");
+            c0Field = null;
+            d0Field = findField(containerClass, "mPaddingLeft");
+            mField = findField(containerClass, "mIsHandwriting");
+            aField = findField(containerClass, "mIsCandsOpAnim");
+            nonIdleCompFields = collectOptionalFields(containerClass,
+                    "mScrollCandidateWord",
+                    "mHorizontalCandidateCodeView",
+                    "mCandidateNotificationView",
+                    "mClipboardFirstCandidateView",
+                    "mExpressionCandidateWordScrollView",
+                    "mOperateView",
+                    "mGameFloatCandiadateView",
+                    "mQuickPortalEntrance",
+                    "mThemeOpView");
+            xFloatField = findOptionalField(containerClass, "mFloatBgView");
+            yViewField = findOptionalField(containerClass, "mMiniProgramWordView");
+            zViewField = null;
 
-        Method fGet = null;
-        Method fActive = null;
-        try {
-            Class<?> floatHelper = Class.forName("com.sogou.imskit.feature.lib.keyboard.floating.d", false, loader);
-            fGet = floatHelper.getMethod("n", Context.class);
-            fActive = floatHelper.getMethod("t");
-        } catch (ReflectiveOperationException ignored) {
-            // xFloatField provides secondary floating guard.
+            Class<?> compClass = Class.forName("com.sogou.imskit.core.ui.virtualwidget.component.g", false, loader);
+            compVisibleMethod = compClass.getMethod("H2");
+            compLeftMethod = compClass.getMethod("L1");
+            compTopMethod = compClass.getMethod("h2");
+            compHeightMethod = compClass.getMethod("E1");
+            compScrollXField = findField(compClass, "w");
+
+            findFuncIndexMethod = findMethod(funcViewClass, "S5", int.class);
+            itemTopMethod = findOptionalMethod(funcViewClass, "a6");
+            k1Field = findField(funcViewClass, "p1");
+            f0RectField = findField(funcViewClass, "i1");
+            itemBoundsMethod = null;
+            pinnedFuncClass = null;
+            mainKeyboardIface = null;
+            mainDelViewType = mainDel.getMethod("getInputViewType");
+            oemDelFloatShowing = findOptionalMethod(mainDel, "isFloatWindowShowing");
+            oemDelCandShown = findOptionalMethod(mainDel, "isCandidateWordViewShown");
+            funcMgrInstance = null;
+            funcMgrCollapsed = null;
+            floatHelperGet = null;
+            floatHelperActive = null;
+        } else {
+            rowHeightMethod = containerClass.getMethod("j0");
+            Field h0Field = findField(containerClass, "H0");
+            rootCanvasView = h0Field.get(candidate) instanceof View v ? v : null;
+            pField = findField(containerClass, "p");
+            c0Field = findOptionalField(containerClass, "c0");
+            d0Field = findField(containerClass, "d0");
+            mField = findField(containerClass, "m");
+            aField = findField(containerClass, "A");
+            nonIdleCompFields = new Field[]{
+                    findField(containerClass, "c"),
+                    findField(containerClass, "t"),
+                    findField(containerClass, "u"),
+                    findField(containerClass, "v"),
+                    findField(containerClass, "s"),
+                    findField(containerClass, "e")
+            };
+            xFloatField = findField(containerClass, "x");
+            yViewField = findField(containerClass, "y");
+            zViewField = findField(containerClass, "z");
+
+            Class<?> compClass = Class.forName("com.sogou.imskit.core.ui.virtualwidget.component.Component", false, loader);
+            compVisibleMethod = compClass.getMethod("I1");
+            compLeftMethod = compClass.getMethod("g1");
+            compTopMethod = compClass.getMethod("v1");
+            compHeightMethod = compClass.getMethod("l1");
+            compScrollXField = findField(compClass, "o");
+
+            findFuncIndexMethod = funcViewClass.getMethod("J3", int.class);
+            itemTopMethod = findOptionalMethod(funcViewClass, "W3");
+            k1Field = findField(funcViewClass, "k1");
+            f0RectField = findField(funcViewClass, "F0");
+            itemBoundsMethod = k1Field.getType().getMethod("e", int.class);
+
+            Class<?> t1 = null;
+            try {
+                t1 = Class.forName("com.sohu.inputmethod.sogou.t1", false, loader);
+            } catch (ClassNotFoundException ignored) {
+                // Portrait pinned-logo subclass is optional.
+            }
+            pinnedFuncClass = t1;
+            mainKeyboardIface = Class.forName("com.sogou.imskit.core.ui.keyboard.view.a", false, loader);
+            mainDelViewType = mainDel.getMethod("S0");
+            oemDelFloatShowing = null;
+            oemDelCandShown = null;
+
+            Class<?> funcMgr = Class.forName("com.sohu.inputmethod.main.manager.MainIMEFunctionManager", false, loader);
+            funcMgrInstance = funcMgr.getMethod("Q");
+            funcMgrCollapsed = funcMgr.getMethod("k");
+
+            Method fGet = null;
+            Method fActive = null;
+            try {
+                Class<?> floatHelper = Class.forName("com.sogou.imskit.feature.lib.keyboard.floating.d", false, loader);
+                fGet = floatHelper.getMethod("n", Context.class);
+                fActive = floatHelper.getMethod("t");
+            } catch (ReflectiveOperationException ignored) {
+                // xFloatField provides secondary floating guard.
+            }
+            floatHelperGet = fGet;
+            floatHelperActive = fActive;
         }
-        floatHelperGet = fGet;
-        floatHelperActive = fActive;
 
         int rowHeight = resolveRowHeight();
         heightPx = Math.min(dp(34), Math.max(dp(26), rowHeight - dp(8)));
@@ -325,12 +397,20 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                     || !"KEYBOARD_VIEW".equals(mode.name())) {
                 return false;
             }
+            if (oemDelFloatShowing != null && Boolean.TRUE.equals(oemDelFloatShowing.invoke(del))) {
+                return false;
+            }
+            if (oemDelCandShown != null && Boolean.TRUE.equals(oemDelCandShown.invoke(del))) {
+                return false;
+            }
             if (isFloatingActive() || isComponentVisible(xFloatField) || !isMainKeyboardBodyActive()) {
                 return false;
             }
-            Object mgr = funcMgrInstance.invoke(null);
-            if (mgr != null && !Boolean.TRUE.equals(funcMgrCollapsed.invoke(mgr))) {
-                return false;
+            if (funcMgrInstance != null && funcMgrCollapsed != null) {
+                Object mgr = funcMgrInstance.invoke(null);
+                if (mgr != null && !Boolean.TRUE.equals(funcMgrCollapsed.invoke(mgr))) {
+                    return false;
+                }
             }
             if (!isComponentVisible(pField) || mField.getBoolean(candidate) || aField.getBoolean(candidate)) {
                 return false;
@@ -347,6 +427,40 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     }
 
     private boolean isMainKeyboardBodyActive() throws ReflectiveOperationException {
+        if (xiaomiOem) {
+            ViewGroup rootContainer = null;
+            for (ViewParent parent = candidate.getParent(); parent != null; parent = parent.getParent()) {
+                if (parent instanceof ViewGroup group
+                        && "com.sohu.inputmethod.ui.frame.NormalIMERootContainer".equals(group.getClass().getName())) {
+                    rootContainer = group;
+                    break;
+                }
+            }
+            if (rootContainer == null) {
+                return true;
+            }
+            if (oemGetKeyboardViewMethod == null) {
+                Class<?> rootClass = rootContainer.getClass();
+                oemGetKeyboardViewMethod = findOptionalMethod(rootClass, "getKeyboardView");
+                oemChildrenArrayField = findOptionalField(rootClass, "mChildrenArray");
+            }
+            if (oemGetKeyboardViewMethod != null) {
+                if (!(oemGetKeyboardViewMethod.invoke(rootContainer) instanceof View kbView) || !kbView.isShown()) {
+                    return false;
+                }
+            }
+            if (oemChildrenArrayField != null
+                    && oemChildrenArrayField.get(rootContainer) instanceof SparseArray<?> children) {
+                for (int i = 0; i < children.size(); i++) {
+                    int z = children.keyAt(i);
+                    if (z != 1 && z != 2 && z != 3 && z != 6 && z != 10 && z != 11 && z != 1000
+                            && children.valueAt(i) instanceof View overlay && overlay.isShown()) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
         ViewParent toolbarParent = candidate.getParent();
         if (!(toolbarParent != null && toolbarParent.getParent() instanceof ViewGroup inputArea)) {
             return false;
@@ -409,15 +523,34 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     }
 
     private int resolveRowHeight() {
-        try {
-            int h = (int) rowHeightMethod.invoke(candidate);
-            if (h > 0) {
-                return h;
+        if (rowHeightMethod != null) {
+            try {
+                int h = (int) rowHeightMethod.invoke(candidate);
+                if (h > 0) {
+                    return h;
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Fall back to container height.
             }
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            // Fall back to container height.
         }
         return candidate.getHeight();
+    }
+
+    private RectF resolveItemRect(Object funcView, int index) throws ReflectiveOperationException {
+        if (index < 0) {
+            return null;
+        }
+        Object container = k1Field.get(funcView);
+        if (container == null) {
+            return null;
+        }
+        if (xiaomiOem) {
+            if (container instanceof List<?> rects && index < rects.size() && rects.get(index) instanceof RectF rect) {
+                return rect;
+            }
+            return null;
+        }
+        return itemBoundsMethod != null && itemBoundsMethod.invoke(container, index) instanceof RectF rect ? rect : null;
     }
 
     private int resolveLogoRight() {
@@ -427,11 +560,8 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                 return 0;
             }
             int logoIdx = (int) findFuncIndexMethod.invoke(p, LOGO_FUNC_ID);
-            if (logoIdx < 0) {
-                return 0;
-            }
-            Object layoutHelper = k1Field.get(p);
-            if (layoutHelper == null || !(itemBoundsMethod.invoke(layoutHelper, logoIdx) instanceof RectF rect)) {
+            RectF rect = resolveItemRect(p, logoIdx);
+            if (rect == null) {
                 return 0;
             }
             int pLeft = (int) compLeftMethod.invoke(p);
@@ -475,9 +605,8 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                 int pTop = (int) compTopMethod.invoke(p);
                 int pHeight = (int) compHeightMethod.invoke(p);
                 int logoIdx = (int) findFuncIndexMethod.invoke(p, LOGO_FUNC_ID);
-                Object layoutHelper = logoIdx >= 0 ? k1Field.get(p) : null;
-                if (layoutHelper != null && itemBoundsMethod.invoke(layoutHelper, logoIdx) instanceof RectF rect
-                        && rect.height() > 0f) {
+                RectF rect = resolveItemRect(p, logoIdx);
+                if (rect != null && rect.height() > 0f) {
                     if (itemTopMethod != null) {
                         int itemTop = (int) itemTopMethod.invoke(p);
                         return rootTop + pTop + itemTop + rect.height() / 2f;
@@ -523,12 +652,32 @@ final class SogouToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     }
 
     private boolean isComponentVisible(Field field) throws ReflectiveOperationException {
+        if (field == null) {
+            return false;
+        }
         Object comp = field.get(candidate);
-        return comp != null && Boolean.TRUE.equals(compVisibleMethod.invoke(comp));
+        if (comp == null) {
+            return false;
+        }
+        if (compVisibleMethod.getDeclaringClass().isInstance(comp)) {
+            return Boolean.TRUE.equals(compVisibleMethod.invoke(comp));
+        }
+        return comp instanceof View view && view.isShown();
     }
 
     private boolean isRealViewShown(Field field) throws ReflectiveOperationException {
-        return field.get(candidate) instanceof View view && view.isShown();
+        return field != null && field.get(candidate) instanceof View view && view.isShown();
+    }
+
+    private static Field[] collectOptionalFields(Class<?> start, String... names) {
+        List<Field> found = new ArrayList<>();
+        for (String name : names) {
+            Field f = findOptionalField(start, name);
+            if (f != null) {
+                found.add(f);
+            }
+        }
+        return found.toArray(new Field[0]);
     }
 
     private static Method findMethod(Class<?> start, String name, Class<?>... parameterTypes)

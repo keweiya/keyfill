@@ -2,6 +2,9 @@ system
 com.tencent.wetype
 com.xiaomi.type
 com.sohu.inputmethod.sogou
+com.sohu.inputmethod.sogou.xiaomi
 com.baidu.input
+com.baidu.input_mi
 com.iflytek.inputmethod
+com.iflytek.inputmethod.miui
 com.bytedance.android.doubaoime

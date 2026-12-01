@@ -50,9 +50,9 @@
 | :--- | :--- | :--- |
 | 微信输入法 | `com.tencent.wetype` | 原生候选栏外框复用 · 保留左侧 Logo · `SurfaceControl` 精准裁切 |
 | 超级小爱输入法 | `com.xiaomi.type` | 工具栏高度对齐 · 兼容 HyperOS 实时模糊背板融合 |
-| 搜狗输入法 | `com.sohu.inputmethod.sogou` | 左侧 Logo 边界识别 · 自定义皮肤与双行拼音布局融合 |
-| 百度输入法 | `com.baidu.input` | `Canvas` 级皮肤裁切保留 `du` 标 · 动态明暗对比 |
-| 讯飞输入法 | `com.iflytek.inputmethod` | 适配 `CandidateNext` / 智慧栏 / 经典顶栏三模式与 `FIGI` 主题服务 |
+| 搜狗输入法 / 小米版 | `com.sohu.inputmethod.sogou`<br>`com.sohu.inputmethod.sogou.xiaomi` | 左侧 Logo 边界识别 · 自定义皮肤与双行拼音布局融合 |
+| 百度输入法 / 小米版 | `com.baidu.input`<br>`com.baidu.input_mi` | `Canvas` 级皮肤裁切保留原生入口 · 动态明暗对比 |
+| 讯飞输入法 / 小米版 | `com.iflytek.inputmethod`<br>`com.iflytek.inputmethod.miui` | 适配 `CandidateNext` / 智慧栏 / 经典顶栏与 `FIGI` / 小米版皮肤主题 |
 | 豆包输入法 | `com.bytedance.android.doubaoime` | 保留左侧工具箱入口 · 深浅色与毛玻璃皮肤对齐 · 悬浮键盘联动 |
 
 ---

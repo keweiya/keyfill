@@ -34,12 +34,14 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
 
     private final InputMethodService service;
     private final ViewGroup candidate;
+    private final boolean xiaomiOem;
     private final Method getCandWrapper;
     private final Method getKeymapViewManager;
     private final Method getSmartPredictor;
     private final Method isStandardCandOn;
     private final Method isHardKeyboardCandState;
     private final Method isSearchServiceOn;
+    private final Method hasSceneOn;
     private final Method globalIsFloating;
     private final Field serviceCoreField;
     private final Field logoPopupField;
@@ -49,6 +51,7 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     private final List<GradientDrawable> slotShapes = new ArrayList<>();
 
     private Method wrapperViewGetter;
+    private Method oemCandViewGetter;
     private Field inputContainerInnerField;
     private Field candidateHandlerField;
     private Field keymapMacField;
@@ -56,8 +59,18 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     private Field inputStatMacField;
     private Method inputStatVoiceHwMethod;
     private Method logoRectMethod;
+    private Field oemToolbarLayoutField;
+    private Field oemToolbarRectsField;
+    private Field oemToolbarVisibleField;
     private Method handlerExtraStateMethod;
     private Method handlerPasteMethod;
+    private Field oemInputStateField;
+    private Method oemInputStateActiveMethod;
+    private Method oemHandlerExtra2Method;
+    private Method oemHandlerExtra3Method;
+    private Field oemCandHasWordsField;
+    private Field oemCandStripField;
+    private Method oemCandStripActiveMethod;
     private Field kmvmAField;
     private Field kmvmBField;
     private Field kmvmCField;
@@ -101,8 +114,32 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                 }
                 return chain.proceed();
             });
+            return;
+        } catch (ClassNotFoundException ignored) {
+            // Fall through to Xiaomi OEM Baidu bindings.
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             AutofillModule.log("Baidu canvas clip hook unavailable: " + unavailable.getClass().getSimpleName());
+            return;
+        }
+        try {
+            Class<?> absHandler = Class.forName("hw.i", false, loader);
+            module.hook(absHandler.getDeclaredMethod("u", Canvas.class)).intercept(chain -> {
+                Object handler = chain.getThisObject();
+                int right = clipRightPx;
+                if (inlineVisible && right > 0 && handler != null && handler == activeCandHandler
+                        && chain.getArg(0) instanceof Canvas canvas) {
+                    int save = canvas.save();
+                    canvas.clipRect(0, 0, right, canvas.getHeight());
+                    try {
+                        return chain.proceed();
+                    } finally {
+                        canvas.restoreToCount(save);
+                    }
+                }
+                return chain.proceed();
+            });
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            AutofillModule.log("Baidu OEM canvas clip hook unavailable: " + unavailable.getClass().getSimpleName());
         }
     }
 
@@ -117,16 +154,36 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
 
     static boolean isDark(Context context) {
         ClassLoader loader = context.getClassLoader();
+        boolean systemDark = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
         try {
-            Class<?> skinRender = Class.forName("com.baidu.skinrender.SkinRender", false, loader);
-            if (skinRender.getMethod("e").invoke(null) != null) {
-                Object settings = skinRender.getMethod("o").invoke(null);
+            Object[] skinState = querySkinState(loader);
+            if (skinState != null) {
+                Object settings = skinState[0];
                 if (settings != null && findField(settings.getClass(), "a").getBoolean(settings)) {
                     return true;
                 }
-                Object status = skinRender.getMethod("p").invoke(null);
-                if (status != null && Boolean.TRUE.equals(status.getClass().getMethod("g").invoke(status))) {
-                    return !Boolean.TRUE.equals(status.getClass().getMethod("j").invoke(status));
+                Object status = skinState[1];
+                boolean oem = Boolean.TRUE.equals(skinState[2]);
+                if (status != null) {
+                    if (oem) {
+                        if (Boolean.TRUE.equals(status.getClass().getMethod("f").invoke(status))) {
+                            if (!Boolean.TRUE.equals(status.getClass().getMethod("j").invoke(status))) {
+                                return true;
+                            }
+                            Class<?> config = Class.forName("cw.v", false, loader);
+                            if (findField(config, "g0").getBoolean(null)) {
+                                return true;
+                            }
+                            if (Boolean.TRUE.equals(config.getMethod("g").invoke(null))
+                                    && Boolean.TRUE.equals(config.getMethod("f").invoke(null))) {
+                                return systemDark;
+                            }
+                            return false;
+                        }
+                    } else if (Boolean.TRUE.equals(status.getClass().getMethod("g").invoke(status))) {
+                        return !Boolean.TRUE.equals(status.getClass().getMethod("j").invoke(status));
+                    }
                 }
                 Class<?> picker = Class.forName("com.baidu.util.ColorPicker", false, loader);
                 int fg = (int) picker.getMethod("getUnSelectedColor").invoke(null);
@@ -137,8 +194,31 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             // Fall back to system configuration.
         }
-        return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
+        return systemDark;
+    }
+
+    private static Object[] querySkinState(ClassLoader loader) throws ReflectiveOperationException {
+        try {
+            Class<?> skinRender = Class.forName("com.baidu.skinrender.SkinRender", false, loader);
+            if (skinRender.getMethod("e").invoke(null) != null) {
+                return new Object[]{
+                        skinRender.getMethod("o").invoke(null),
+                        skinRender.getMethod("p").invoke(null),
+                        Boolean.FALSE
+                };
+            }
+            return null;
+        } catch (ClassNotFoundException ignored) {
+            Class<?> oemRender = Class.forName("wk1.b", false, loader);
+            if (oemRender.getMethod("x").invoke(null) != null) {
+                return new Object[]{
+                        oemRender.getMethod("F").invoke(null),
+                        oemRender.getMethod("G").invoke(null),
+                        Boolean.TRUE
+                };
+            }
+            return null;
+        }
     }
 
     private BaiduToolbar(InputMethodService service, ViewGroup candidate, boolean initialDark)
@@ -156,10 +236,21 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
         isStandardCandOn = svcClass.getMethod("isStandardCandOn");
         isHardKeyboardCandState = svcClass.getMethod("isHardKeyboardCandState");
         isSearchServiceOn = svcClass.getMethod("isSearchServiceOn");
-        serviceCoreField = findField(svcClass, "u");
+        hasSceneOn = findOptionalMethod(svcClass, "hasSceneOn");
 
-        Class<?> globalClass = Class.forName("com.baidu.input.pub.Global", false, loader);
-        globalIsFloating = globalClass.getMethod("M");
+        Method floating;
+        boolean oem = false;
+        try {
+            Class<?> globalClass = Class.forName("com.baidu.input.pub.Global", false, loader);
+            floating = globalClass.getMethod("M");
+        } catch (ClassNotFoundException ignored) {
+            oem = true;
+            Class<?> oemGlobal = Class.forName("dj0.l", false, loader);
+            floating = oemGlobal.getMethod("e0");
+        }
+        this.xiaomiOem = oem;
+        this.globalIsFloating = floating;
+        this.serviceCoreField = oem ? null : findField(svcClass, "u");
 
         Field popup = null;
         try {
@@ -178,8 +269,8 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
         }
         calculatorActiveMethod = calc;
 
-        View candInputView = resolveCandInputView();
-        Object candidateView = resolveCandidateView(candInputView);
+        Object candidateView = resolveCandidateView();
+        View candInputView = resolveCandInputView(candidateView);
         Object handler = resolveCandHandler(candidateView);
         rowHeight = (candInputView != null && candInputView.getHeight() > 0) ? candInputView.getHeight() : dp(42);
         Rect logoRect = resolveLogoRect(handler);
@@ -245,7 +336,7 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     @Override
     protected void onDetachedFromWindow() {
         getViewTreeObserver().removeOnPreDrawListener(this);
-        clearClipState(resolveCandInputView());
+        clearClipState(resolveCandInputView(resolveCandidateView()));
         super.onDetachedFromWindow();
     }
 
@@ -255,8 +346,8 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
             bringToFront();
         }
         syncTheme();
-        View candInputView = resolveCandInputView();
-        Object candidateView = resolveCandidateView(candInputView);
+        Object candidateView = resolveCandidateView();
+        View candInputView = resolveCandInputView(candidateView);
         Object handler = resolveCandHandler(candidateView);
         Rect logoRect = resolveLogoRect(handler);
         boolean hasLogo = logoRect != null && logoRect.right > 0;
@@ -337,7 +428,7 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                 return false;
             }
             if (!isMainKeymapActive() || !hasToolbarAndNormalMode(candidateView)
-                    || isComposingOrCandidates(handler)) {
+                    || isComposingOrCandidates(candidateView, handler)) {
                 return false;
             }
             return !(logoPopupField != null
@@ -349,6 +440,9 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     }
 
     private boolean isMainKeymapActive() throws ReflectiveOperationException {
+        if (hasSceneOn != null && Boolean.TRUE.equals(hasSceneOn.invoke(service))) {
+            return false;
+        }
         Object kmvm = getKeymapViewManager.invoke(service);
         if (kmvm == null) {
             return false;
@@ -359,7 +453,7 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
             kmvmBField = findField(kmvmClass, "b");
             kmvmCField = findField(kmvmClass, "c");
             kmvmDField = findField(kmvmClass, "d");
-            kmvmSceneHeightMethod = kmvmClass.getMethod("f");
+            kmvmSceneHeightMethod = kmvmClass.getMethod(xiaomiOem ? "j" : "f");
         }
         Object activeCand = kmvmAField.get(kmvm);
         Object activeSoft = kmvmBField.get(kmvm);
@@ -374,7 +468,7 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
             keymapMacField = findField(cvClass, "b");
             keymapHasToolbarField = findField(keymapMacField.getType(), "a");
             inputStatMacField = findField(cvClass, "c");
-            inputStatVoiceHwMethod = inputStatMacField.getType().getMethod("m");
+            inputStatVoiceHwMethod = inputStatMacField.getType().getMethod(xiaomiOem ? "p0" : "m");
         }
         Object keymapMac = keymapMacField.get(candidateView);
         Object statMac = inputStatMacField.get(candidateView);
@@ -382,16 +476,18 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                 && (statMac == null || !Boolean.TRUE.equals(inputStatVoiceHwMethod.invoke(statMac)));
     }
 
-    private boolean isComposingOrCandidates(Object handler) throws ReflectiveOperationException {
-        Object core = serviceCoreField.get(service);
-        if (core != null) {
-            if (coreCandStateField == null) {
-                coreCandStateField = findField(core.getClass(), "A");
-                candStateActiveMethod = coreCandStateField.getType().getMethod("o");
-            }
-            Object candState = coreCandStateField.get(core);
-            if (candState != null && Boolean.TRUE.equals(candStateActiveMethod.invoke(candState))) {
-                return true;
+    private boolean isComposingOrCandidates(Object candidateView, Object handler) throws ReflectiveOperationException {
+        if (serviceCoreField != null) {
+            Object core = serviceCoreField.get(service);
+            if (core != null) {
+                if (coreCandStateField == null) {
+                    coreCandStateField = findField(core.getClass(), "A");
+                    candStateActiveMethod = coreCandStateField.getType().getMethod("o");
+                }
+                Object candState = coreCandStateField.get(core);
+                if (candState != null && Boolean.TRUE.equals(candStateActiveMethod.invoke(candState))) {
+                    return true;
+                }
             }
         }
         Object predictor = getSmartPredictor.invoke(service);
@@ -406,6 +502,33 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
         if (calculatorActiveMethod != null && Boolean.TRUE.equals(calculatorActiveMethod.invoke(null))) {
             return true;
         }
+        if (xiaomiOem) {
+            if (oemCandHasWordsField == null) {
+                Class<?> cvClass = candidateView.getClass();
+                oemCandHasWordsField = findField(cvClass, "h");
+                oemCandStripField = findField(cvClass, "f");
+                oemCandStripActiveMethod = oemCandStripField.getType().getMethod("s");
+                oemInputStateField = findField(cvClass, "u");
+                oemInputStateActiveMethod = oemInputStateField.getType().getMethod("R");
+            }
+            Object inputState = oemInputStateField.get(candidateView);
+            if (inputState != null && Boolean.TRUE.equals(oemInputStateActiveMethod.invoke(inputState))) {
+                return true;
+            }
+            if (oemCandHasWordsField.getBoolean(candidateView)) {
+                Object candStrip = oemCandStripField.get(candidateView);
+                if (candStrip != null && Boolean.TRUE.equals(oemCandStripActiveMethod.invoke(candStrip))) {
+                    return true;
+                }
+            }
+            if (oemHandlerExtra2Method == null && oemHandlerExtra3Method == null) {
+                Class<?> hClass = handler.getClass();
+                oemHandlerExtra2Method = findOptionalMethod(hClass, "B1");
+                oemHandlerExtra3Method = findOptionalMethod(hClass, "x1");
+            }
+            return (oemHandlerExtra2Method != null && Boolean.TRUE.equals(oemHandlerExtra2Method.invoke(handler)))
+                    || (oemHandlerExtra3Method != null && Boolean.TRUE.equals(oemHandlerExtra3Method.invoke(handler)));
+        }
         if (handlerExtraStateMethod == null) {
             Class<?> hClass = handler.getClass();
             handlerExtraStateMethod = hClass.getMethod("E2");
@@ -415,8 +538,44 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
                 || Boolean.TRUE.equals(handlerPasteMethod.invoke(handler));
     }
 
-    private View resolveCandInputView() {
+    private Object resolveCandidateView() {
         try {
+            Object wrapper = getCandWrapper.invoke(service);
+            if (wrapper == null) {
+                return null;
+            }
+            if (xiaomiOem) {
+                if (wrapperViewGetter == null) {
+                    wrapperViewGetter = wrapper.getClass().getMethod("n");
+                }
+                return wrapperViewGetter.invoke(wrapper);
+            }
+            if (wrapperViewGetter == null) {
+                wrapperViewGetter = wrapper.getClass().getMethod("b");
+            }
+            if (!(wrapperViewGetter.invoke(wrapper) instanceof View candInputView)) {
+                return null;
+            }
+            if (inputContainerInnerField == null) {
+                inputContainerInnerField = findField(candInputView.getClass(), "f");
+            }
+            return inputContainerInnerField.get(candInputView);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private View resolveCandInputView(Object candidateView) {
+        try {
+            if (xiaomiOem) {
+                if (candidateView == null) {
+                    return null;
+                }
+                if (oemCandViewGetter == null) {
+                    oemCandViewGetter = candidateView.getClass().getMethod("getView");
+                }
+                return oemCandViewGetter.invoke(candidateView) instanceof View v ? v : null;
+            }
             Object wrapper = getCandWrapper.invoke(service);
             if (wrapper == null) {
                 return null;
@@ -430,27 +589,13 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
         }
     }
 
-    private Object resolveCandidateView(View candInputView) {
-        if (candInputView == null) {
-            return null;
-        }
-        try {
-            if (inputContainerInnerField == null) {
-                inputContainerInnerField = findField(candInputView.getClass(), "f");
-            }
-            return inputContainerInnerField.get(candInputView);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
     private Object resolveCandHandler(Object candidateView) {
         if (candidateView == null) {
             return null;
         }
         try {
             if (candidateHandlerField == null) {
-                candidateHandlerField = findField(candidateView.getClass(), "F");
+                candidateHandlerField = findField(candidateView.getClass(), xiaomiOem ? "H" : "F");
             }
             return candidateHandlerField.get(candidateView);
         } catch (ReflectiveOperationException | RuntimeException ignored) {
@@ -459,17 +604,46 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
     }
 
     private Rect resolveLogoRect(Object handler) {
-        if (handler != null) {
-            try {
-                if (logoRectMethod == null) {
-                    logoRectMethod = handler.getClass().getMethod("N");
+        if (handler == null) {
+            return null;
+        }
+        try {
+            if (xiaomiOem) {
+                if (oemToolbarLayoutField == null) {
+                    oemToolbarLayoutField = findField(handler.getClass(), "R0");
+                    Class<?> layoutClass = oemToolbarLayoutField.getType();
+                    oemToolbarRectsField = findField(layoutClass, "q");
+                    oemToolbarVisibleField = findField(layoutClass, "t");
                 }
-                if (logoRectMethod.invoke(handler) instanceof Rect rect && rect.right > 0) {
-                    return rect;
+                Object layout = oemToolbarLayoutField.get(handler);
+                if (layout != null && oemToolbarRectsField.get(layout) instanceof Rect[] rects) {
+                    boolean[] visible = oemToolbarVisibleField.get(layout) instanceof boolean[] flags ? flags : null;
+                    int maxRight = Math.max(dp(96), candidate.getWidth() / 3);
+                    Rect leftmost = null;
+                    for (int i = 0; i < rects.length; i++) {
+                        Rect r = rects[i];
+                        if (r == null || r.left < 0 || r.right <= r.left || r.height() <= 0 || r.right > maxRight) {
+                            continue;
+                        }
+                        if (visible != null && i < visible.length && !visible[i]) {
+                            continue;
+                        }
+                        if (leftmost == null || r.left < leftmost.left) {
+                            leftmost = r;
+                        }
+                    }
+                    return leftmost;
                 }
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
-                // Use dp fallback.
+                return null;
             }
+            if (logoRectMethod == null) {
+                logoRectMethod = handler.getClass().getMethod("N");
+            }
+            if (logoRectMethod.invoke(handler) instanceof Rect rect && rect.right > 0) {
+                return rect;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Use dp fallback.
         }
         return null;
     }
@@ -491,14 +665,15 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
 
     private boolean isDefaultBuiltinSkin() {
         try {
-            Class<?> skinRender = Class.forName("com.baidu.skinrender.SkinRender", false, service.getClassLoader());
-            if (skinRender.getMethod("e").invoke(null) != null) {
-                Object settings = skinRender.getMethod("o").invoke(null);
+            Object[] skinState = querySkinState(service.getClassLoader());
+            if (skinState != null) {
+                Object settings = skinState[0];
                 if (settings != null && findField(settings.getClass(), "a").getBoolean(settings)) {
                     return false;
                 }
-                Object status = skinRender.getMethod("p").invoke(null);
-                return status != null && Boolean.TRUE.equals(status.getClass().getMethod("g").invoke(status));
+                Object status = skinState[1];
+                String method = Boolean.TRUE.equals(skinState[2]) ? "f" : "g";
+                return status != null && Boolean.TRUE.equals(status.getClass().getMethod(method).invoke(status));
             }
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             // Treat unknown skin as translucent-friendly.
@@ -513,6 +688,19 @@ final class BaiduToolbar extends LinearLayout implements ImeToolbar, ViewTreeObs
             shape.setColor(dark ? 0x2bffffff : 0xe6ffffff);
         }
         shape.setStroke(0, Color.TRANSPARENT);
+    }
+
+    private static Method findOptionalMethod(Class<?> start, String name, Class<?>... parameterTypes) {
+        for (Class<?> c = start; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Method m = c.getDeclaredMethod(name, parameterTypes);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException ignored) {
+                // Keep searching superclasses.
+            }
+        }
+        return null;
     }
 
     private static Field findField(Class<?> start, String name) throws NoSuchFieldException {

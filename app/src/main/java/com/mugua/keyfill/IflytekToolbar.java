@@ -29,7 +29,6 @@ import java.util.Map;
 /** Hosts the inline autofill row inside iFlytek IME's docked InputView across CandidateNext and SmartLine modes. */
 @SuppressLint("ViewConstructor")
 final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeObserver.OnPreDrawListener {
-    private static final String KEYBOARD_PACKAGE = "com.iflytek.inputmethod";
     private static final String CAND_NEXT_CLASS =
             "com.iflytek.inputmethod.candidatenext.ui.main.CandidateNextConstraintLayout";
     private static final String SMART_LINE_CLASS =
@@ -60,6 +59,7 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
     private static volatile int classicClipRightPx;
 
     private final InputMethodService service;
+    private final boolean standardPackage;
     private final ViewGroup inputView;
     private final int mainAgentId;
     private final int cardContainerId;
@@ -86,13 +86,19 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
 
     private Method contentGridMethod;
     private Method hk4ToolbarHostMethod;
+    private boolean hk4ToolbarHostChecked;
     private Method rr8TopBarMethod;
     private Method rr8MainAreaMethod;
     private Method c28TopBarMethod;
     private Method gridFindByIdMethod;
+    private Method gridGetParentMethod;
+    private Method gridChildCountMethod;
+    private Method gridChildAtMethod;
     private Method gridIsShownMethod;
     private Method gridTopMethod;
+    private Method gridAbsYMethod;
     private Method gridRightMethod;
+    private Method gridWidthMethod;
     private Method gridHeightMethod;
     private Field x18CandViewsField;
     private Method x18CandStripMethod;
@@ -154,12 +160,39 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
                 Method getService = bundleCtx.getClass().getMethod("getServiceSync", String.class);
                 Object manager = getService.invoke(bundleCtx, THEME_SERVICE);
                 if (manager != null) {
-                    Object adapter = manager.getClass().getMethod("getThemeAdapter").invoke(manager);
-                    if (adapter != null) {
-                        Object themeColor = adapter.getClass().getMethod("getThemeColor").invoke(adapter);
-                        if (themeColor != null && themeColor.getClass()
-                                .getMethod("isMainColorDark").invoke(themeColor) instanceof Boolean darkSkin) {
+                    Object themeColor = null;
+                    Method getAdapter = findOptionalMethod(manager.getClass(), "getThemeAdapter");
+                    if (getAdapter != null) {
+                        Object adapter = getAdapter.invoke(manager);
+                        if (adapter != null) {
+                            Method adapterColor = findOptionalMethod(adapter.getClass(), "getThemeColor");
+                            if (adapterColor != null) {
+                                themeColor = adapterColor.invoke(adapter);
+                            }
+                        }
+                    }
+                    if (themeColor == null) {
+                        Method mgrColor = findOptionalMethod(manager.getClass(), "getThemeColor");
+                        if (mgrColor != null) {
+                            themeColor = mgrColor.invoke(manager);
+                        }
+                    }
+                    if (themeColor != null) {
+                        Method isMainDark = findOptionalMethod(themeColor.getClass(), "isMainColorDark");
+                        if (isMainDark != null && isMainDark.invoke(themeColor) instanceof Boolean darkSkin) {
                             return darkSkin;
+                        }
+                        Boolean skinDark = queryOemSkinDark(loader);
+                        if (skinDark != null) {
+                            return skinDark;
+                        }
+                        for (String getter : new String[]{"getHeaderBarColor", "getBgColor", "getKeyboardBgColor"}) {
+                            Method bgMethod = findOptionalMethod(themeColor.getClass(), getter);
+                            if (bgMethod != null
+                                    && bgMethod.invoke(themeColor) instanceof Integer bg
+                                    && Color.alpha(bg) > 0) {
+                                return Color.luminance(bg | 0xff000000) < 0.45f;
+                            }
                         }
                     }
                 }
@@ -171,9 +204,42 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
                 == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    private static Boolean queryOemSkinDark(ClassLoader loader) {
+        try {
+            Class<?> runConfig = Class.forName(
+                    "com.iflytek.inputmethod.depend.config.settings.RunConfig", false, loader);
+            if (!(runConfig.getMethod("getCurrentSkinId").invoke(null) instanceof String skinId)
+                    || skinId.isEmpty()) {
+                return null;
+            }
+            Class<?> constants = Class.forName(
+                    "com.iflytek.inputmethod.depend.input.skin.constants.SkinConstants", false, loader);
+            Method isBlack = findOptionalMethod(constants, "isDefaultBlackSkin", String.class);
+            if (isBlack != null && Boolean.TRUE.equals(isBlack.invoke(null, skinId))) {
+                return true;
+            }
+            Method isNewerBlack = findOptionalMethod(constants, "isNewerDefaultWhiteBlackSkin", String.class);
+            if (isNewerBlack != null && Boolean.TRUE.equals(isNewerBlack.invoke(null, skinId))) {
+                return true;
+            }
+            Method isWhite = findOptionalMethod(constants, "isDefaultWhiteSkin", String.class);
+            if (isWhite != null && Boolean.TRUE.equals(isWhite.invoke(null, skinId))) {
+                return false;
+            }
+            Method isNewerWhite = findOptionalMethod(constants, "isNewerDefaultWhiteSkin", String.class);
+            if (isNewerWhite != null && Boolean.TRUE.equals(isNewerWhite.invoke(null, skinId))) {
+                return false;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Fall back to IThemeColor or system night mode.
+        }
+        return null;
+    }
+
     private IflytekToolbar(InputMethodService service, ViewGroup inputView, boolean initialDark) {
         super(inputView.getContext());
         this.service = service;
+        this.standardPackage = "com.iflytek.inputmethod".equals(service.getPackageName());
         this.inputView = inputView;
         this.dark = initialDark;
         mainAgentId = id("main_agent_container");
@@ -365,7 +431,7 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
             barMode = MODE_CLASSIC;
             barBounds.set(0, 0, keyGrid.getWidth(), keyGrid.getHeight());
             inputView.offsetDescendantRectToMyCoords(keyGrid, barBounds);
-            int barTop = gridInt(gridTopMethod, topBar);
+            int barTop = gridTopInRoot(topBar);
             int barH = Math.max(dp(36), gridInt(gridHeightMethod, topBar));
             int barRight = gridInt(gridRightMethod, topBar);
             Object logo = findGrid(topBar, CLASSIC_LOGO_GRID_ID);
@@ -383,7 +449,7 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
                 if (logoH > 0) {
                     int targetH = Math.min(dp(34), Math.max(dp(28), barH - dp(10)));
                     int maxShift = Math.max(0, barH - targetH);
-                    int offset = 2 * (gridInt(gridTopMethod, logo) - barTop) + logoH - barH;
+                    int offset = 2 * (gridTopInRoot(logo) - barTop) + logoH - barH;
                     offset = Math.max(-maxShift, Math.min(maxShift, offset));
                     topPad = Math.max(0, offset);
                     bottomPad = Math.max(0, -offset);
@@ -722,38 +788,80 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
             if (hk4 == null) {
                 return null;
             }
-            if (hk4ToolbarHostMethod == null) {
-                hk4ToolbarHostMethod = findMethod(hk4.getClass(), "z");
-            }
-            Object rr8 = hk4ToolbarHostMethod.invoke(hk4);
-            if (rr8 == null) {
-                return null;
-            }
-            if (rr8TopBarMethod == null) {
-                rr8TopBarMethod = findOptionalMethod(rr8.getClass(), "u");
-            }
-            Object topBar = rr8TopBarMethod != null ? rr8TopBarMethod.invoke(rr8) : null;
-            if (topBar == null) {
-                if (rr8MainAreaMethod == null) {
-                    rr8MainAreaMethod = findOptionalMethod(rr8.getClass(), "z");
+            Object topBar = null;
+            if (standardPackage) {
+                if (!hk4ToolbarHostChecked) {
+                    hk4ToolbarHostChecked = true;
+                    hk4ToolbarHostMethod = findOptionalMethod(hk4.getClass(), "z");
                 }
-                Object c28 = rr8MainAreaMethod != null ? rr8MainAreaMethod.invoke(rr8) : null;
-                if (c28 != null) {
-                    if (c28TopBarMethod == null) {
-                        c28TopBarMethod = findOptionalMethod(c28.getClass(), "p");
+                if (hk4ToolbarHostMethod != null) {
+                    Object rr8 = hk4ToolbarHostMethod.invoke(hk4);
+                    if (rr8 != null) {
+                        if (rr8TopBarMethod == null) {
+                            rr8TopBarMethod = findOptionalMethod(rr8.getClass(), "u");
+                        }
+                        topBar = rr8TopBarMethod != null ? rr8TopBarMethod.invoke(rr8) : null;
+                        if (topBar == null) {
+                            if (rr8MainAreaMethod == null) {
+                                rr8MainAreaMethod = findOptionalMethod(rr8.getClass(), "z");
+                            }
+                            Object c28 = rr8MainAreaMethod != null ? rr8MainAreaMethod.invoke(rr8) : null;
+                            if (c28 != null) {
+                                if (c28TopBarMethod == null) {
+                                    c28TopBarMethod = findOptionalMethod(c28.getClass(), "p");
+                                }
+                                topBar = c28TopBarMethod != null ? c28TopBarMethod.invoke(c28) : null;
+                            }
+                        }
                     }
-                    topBar = c28TopBarMethod != null ? c28TopBarMethod.invoke(c28) : null;
+                }
+            }
+            if (topBar == null) {
+                if (gridFindByIdMethod == null) {
+                    gridFindByIdMethod = findMethod(hk4.getClass(), "findViewById", int.class);
+                }
+                Object logo = gridFindByIdMethod.invoke(hk4, CLASSIC_LOGO_GRID_ID);
+                if (logo != null) {
+                    if (gridGetParentMethod == null) {
+                        gridGetParentMethod = findOptionalMethod(logo.getClass(), "getParent");
+                    }
+                    if (gridWidthMethod == null) {
+                        gridWidthMethod = findOptionalMethod(logo.getClass(), "getWidth");
+                    }
+                    if (gridGetParentMethod != null) {
+                        Object parent = gridGetParentMethod.invoke(logo);
+                        int minBarWidth = keyGrid.getWidth() / 2;
+                        for (int step = 0; step < 4 && parent != null; step++) {
+                            if (gridInt(gridWidthMethod, parent) >= minBarWidth || parent == hk4) {
+                                break;
+                            }
+                            Object next = gridGetParentMethod.invoke(parent);
+                            if (next == null || next == hk4) {
+                                break;
+                            }
+                            parent = next;
+                        }
+                        topBar = parent;
+                    }
                 }
             }
             if (topBar != null && gridIsShownMethod == null) {
                 Class<?> barClass = topBar.getClass();
-                gridFindByIdMethod = findMethod(barClass, "findViewById", int.class);
+                if (gridFindByIdMethod == null) {
+                    gridFindByIdMethod = findMethod(barClass, "findViewById", int.class);
+                }
+                gridChildCountMethod = findOptionalMethod(barClass, "getChildCount");
+                gridChildAtMethod = findOptionalMethod(barClass, "getChildAt", int.class);
                 gridIsShownMethod = findMethod(barClass, "isShown");
                 gridTopMethod = findMethod(barClass, "getTop");
+                gridAbsYMethod = findOptionalMethod(barClass, "getAbsY");
                 gridRightMethod = findMethod(barClass, "getRight");
+                gridWidthMethod = findOptionalMethod(barClass, "getWidth");
                 gridHeightMethod = findMethod(barClass, "getHeight");
-                x18CandViewsField = findOptionalField(barClass, "g");
-                x18CandStripMethod = findOptionalMethod(barClass, "E");
+                if (standardPackage) {
+                    x18CandViewsField = findOptionalField(barClass, "g");
+                    x18CandStripMethod = findOptionalMethod(barClass, "E");
+                }
             }
             return topBar;
         } catch (ReflectiveOperationException | RuntimeException ignored) {
@@ -761,9 +869,16 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
         }
     }
 
+    private int gridTopInRoot(Object grid) {
+        if (!standardPackage && gridAbsYMethod != null) {
+            return gridInt(gridAbsYMethod, grid);
+        }
+        return gridInt(gridTopMethod, grid);
+    }
+
     private boolean isClassicToolbarPresent(Object topBar) {
         return topBar != null && gridBoolean(gridIsShownMethod, topBar)
-                && gridInt(gridTopMethod, topBar) >= -dp(4)
+                && gridTopInRoot(topBar) >= -dp(4)
                 && gridInt(gridHeightMethod, topBar) >= dp(30)
                 && (findGrid(topBar, CLASSIC_LOGO_GRID_ID) != null || hasClassicCandidateVisible(topBar));
     }
@@ -781,17 +896,43 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
                 }
                 return false;
             }
-            return x18CandStripMethod != null && isCandidateGridActive(x18CandStripMethod.invoke(topBar));
+            if (x18CandStripMethod != null && isCandidateGridActive(x18CandStripMethod.invoke(topBar))) {
+                return true;
+            }
+            return hasVisibleCandidateChild(topBar, 3);
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             return false;
         }
+    }
+
+    private boolean hasVisibleCandidateChild(Object group, int depth) throws ReflectiveOperationException {
+        if (group == null || depth <= 0 || gridChildCountMethod == null || gridChildAtMethod == null
+                || !gridChildCountMethod.getDeclaringClass().isInstance(group)) {
+            return false;
+        }
+        int count = (int) gridChildCountMethod.invoke(group);
+        for (int i = 0; i < count; i++) {
+            Object child = gridChildAtMethod.invoke(group, i);
+            if (child == null || !gridBoolean(gridIsShownMethod, child)) {
+                continue;
+            }
+            Method countMethod = findOptionalMethod(child.getClass(), "getVisibleCandidateCount");
+            if (countMethod != null) {
+                if (gridInt(countMethod, child) > 0) {
+                    return true;
+                }
+            } else if (hasVisibleCandidateChild(child, depth - 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isCandidateGridActive(Object cand) {
         if (cand == null || !gridBoolean(gridIsShownMethod, cand)) {
             return false;
         }
-        if (candCountMethod == null) {
+        if (candCountMethod == null || !candCountMethod.getDeclaringClass().isInstance(cand)) {
             candCountMethod = findOptionalMethod(cand.getClass(), "getVisibleCandidateCount");
         }
         return candCountMethod == null || gridInt(candCountMethod, cand) > 0;
@@ -1029,8 +1170,9 @@ final class IflytekToolbar extends LinearLayout implements ImeToolbar, ViewTreeO
     }
 
     private int id(String name) {
-        int resId = service.getResources().getIdentifier(name, "id", KEYBOARD_PACKAGE);
-        return resId != 0 ? resId : getResources().getIdentifier(name, "id", KEYBOARD_PACKAGE);
+        String pkg = service.getPackageName();
+        int resId = service.getResources().getIdentifier(name, "id", pkg);
+        return resId != 0 ? resId : getResources().getIdentifier(name, "id", pkg);
     }
 
     private int dp(int value) {
